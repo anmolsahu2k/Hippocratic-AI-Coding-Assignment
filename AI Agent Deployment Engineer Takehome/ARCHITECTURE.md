@@ -31,18 +31,23 @@ purpose-built prompt. Arrows are the data flow.
               ┌──▶ │  3. STORYTELLER             │
               │    │  • voice rules: ages 5–10   │
               │    │  • safety rules: no peril   │
+              │    │  • anti-cliché list (heavy  │
+              │    │    penalty for stock prose) │
               │    │  • 350–550 words            │
               │    └──────────────┬──────────────┘
               │                   ▼
               │    ┌─────────────────────────────┐
               │    │  4. JUDGE  (rubric, JSON)   │
-              │    │     scores 1–10 on:         │
+              │    │     anchored 1–10 with      │
+              │    │     verbatim evidence quote │
+              │    │     required per axis:      │
               │    │       age_appropriateness   │
               │    │       story_arc             │
               │    │       engagement            │
               │    │       safety  ◀── hard gate │
               │    │       coherence             │
               │    │       request_fit           │
+              │    │     ungrounded score → 5    │
               │    │     + actionable feedback   │
               │    └──────────────┬──────────────┘
               │                   │
@@ -55,9 +60,13 @@ purpose-built prompt. Arrows are the data flow.
               └────│  5. REVISER     │   │
                    │  • patches the  │   │
                    │    weakest axes │   │
-                   │  • keeps what   │   │
-                   │    already      │   │
-                   │    works        │   │
+                   │  • verifier     │   │
+                   │    audits its   │   │
+                   │    own diff,    │   │
+                   │    self-heals   │   │
+                   │    once if a    │   │
+                   │    request was  │   │
+                   │    missed       │   │
                    └─────────────────┘   │
                                          ▼
                    ┌─────────────────────────────┐
@@ -101,6 +110,22 @@ purpose-built prompt. Arrows are the data flow.
 - **Bounded refinement loop.** Up to 2 reviser passes. Empirically this
   catches almost all fixable issues; more iterations yield diminishing
   returns and risk introducing new ones (model drift).
+- **Anti-cliché list in the storyteller prompt.** gpt-3.5-turbo defaults
+  hard toward stock phrasing ("warm light danced", "eyes sparkled with
+  curiosity") and tagline morals. Negative exemplars are far more
+  effective on weaker models than positive ones — telling it what *not*
+  to write moves the distribution more than telling it what *to* write.
+- **Anchored rubric with required evidence.** The judge must attach a
+  verbatim story quote per axis. Any ungrounded score collapses to a
+  neutral 5. This prevents the failure mode where the judge invents
+  praise or criticism the reviser then chases — feedback now has to
+  point at something real in the text.
+- **Self-healing reviser.** After every revision, a verifier compares
+  the previous and new drafts against the requested changes and lists
+  what didn't actually land. If anything is missed, the reviser runs
+  exactly once more with those misses as fresh feedback. Most asymmetric
+  in the user-feedback path, where there's no judge to re-score
+  ("make it shorter" can otherwise be silently ignored).
 - **User loop after.** Even a "perfect" story isn't perfect for *this* child.
   The user can request changes; the reviser handles them with the same
   prompt machinery (no separate code path).

@@ -95,12 +95,24 @@ request → classifier → outline strategist → storyteller
   `mystery → "gentle puzzle with 2 clues, harmless culprit"`,
   `bedtime-soothing → "slow pacing, end with hero falling asleep"`). The
   model only has to *follow* a strategy, not *invent* one.
-- **Judge as a structured rubric, not a thumbs-up.** Six axes, each scored
-  1–10, with actionable feedback. JSON-mode response. Specific feedback is
-  what makes the reviser's next pass useful instead of cosmetic.
+- **Judge as an anchored rubric with required evidence.** Six axes, each
+  scored 1–10 against explicit anchors (1–3 fails / 4–6 adequate / 7–9
+  strong / 10 exceptional). Each score must attach a verbatim quote from
+  the story; ungrounded scores collapse to a neutral 5. This kills the
+  failure mode where the judge invents praise the reviser then chases.
 - **Hard safety gate.** `safety < 8` fails the iteration regardless of the
   average score. Bedtime content is asymmetric — one scary draft is far
   worse than a slightly-dull one — so soft averaging isn't enough.
+- **Anti-cliché negative exemplars.** The storyteller prompt explicitly
+  bans stock phrases ("warm light danced", "eyes sparkled with curiosity"),
+  tagline morals ("she learned that sharing is caring"), and sleep-word
+  chants. gpt-3.5-turbo defaults hard toward those — negative rules move
+  the distribution more than positive ones do.
+- **Self-healing reviser.** After every revision, a verifier compares the
+  previous and new drafts against the requested changes and lists what
+  didn't actually land. If anything is missed, the reviser runs once more
+  with those misses as fresh feedback. Most valuable in the user-feedback
+  path, where "make it shorter" otherwise gets silently ignored.
 - **Best-of-N selection.** The orchestrator ships the highest-scoring
   iteration, not necessarily the latest. If the reviser regresses on draft
   3, draft 2 wins.
