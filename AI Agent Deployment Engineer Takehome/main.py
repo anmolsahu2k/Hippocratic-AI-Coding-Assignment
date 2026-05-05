@@ -314,6 +314,18 @@ STORYTELLER_SYSTEM = textwrap.dedent(
     - The climax is a kind discovery or quiet courage — never danger.
     - End calm, comforting, and resolved.
 
+    Avoid these clichés (heavy penalty if used):
+    - Stock phrases: "warm light danced", "eyes sparkled with curiosity",
+      "bathed in golden light", "hand in paw", "with hearts full of wonder",
+      "the greatest treasure of all".
+    - Endings that just chant sleep words ("yawned, stretched, dreamed").
+      Earn the sleepiness through scene and breath, not a list.
+    - Telling instead of showing emotion: write "she hummed and skipped" not
+      "she felt happy". Do not narrate feelings the reader can already see.
+    - Named morals or tagline lessons ("she learned that sharing is caring").
+      Let the moral live in the action; never label it.
+    - Cliffhangers, urgent rescues, "just in time" saves — bedtime resolves softly.
+
     Output ONLY the story prose. No title, no preamble, no headings.
     """
 ).strip()
