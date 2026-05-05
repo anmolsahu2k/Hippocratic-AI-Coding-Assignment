@@ -649,9 +649,77 @@ def print_story(label: str, story: str, stream: Optional[bool] = None) -> None:
         print(f"\n{C.DIM}(skipped to end){C.RESET}")
 
 
+# ---------------------------------------------------------------------------
+# Demo mode — one canned prompt per category, end-to-end, with a summary table
+# ---------------------------------------------------------------------------
+
+DEMO_PROMPTS: list[tuple[str, str]] = [
+    # (label, prompt) — labels are the category we expect the classifier to land on.
+    ("friendship",       "A story about a girl named Alice and her best friend Bob, who happens to be a cat."),
+    ("bedtime-soothing", "A short bedtime story about a sleepy turtle who finds a glowing leaf."),
+    ("mystery",          "A gentle mystery about a missing cookie in grandma's kitchen."),
+    ("adventure",        "A short adventure about a brave little snail crossing a dewy garden at dawn."),
+    ("animal-tale",      "A tale about a polite owl who teaches a noisy squirrel about quiet kindness."),
+]
+
+
+def run_demo() -> None:
+    """
+    Run the full pipeline over one prompt per category and print a compact
+    summary. Skips the user-feedback loop and disables story streaming so the
+    whole demo finishes in roughly a minute instead of pacing each story aloud.
+    """
+    print(f"{C.BOLD}🌙 Bedtime Storyteller — demo mode{C.RESET} {C.DIM}({MODEL}){C.RESET}")
+    print(f"{C.DIM}Running {len(DEMO_PROMPTS)} prompts, one per category, end-to-end.{C.RESET}\n")
+
+    rows: list[tuple[str, str, str, float, int, int]] = []
+    # (n, expected_category, actual_category, overall, safety, iterations)
+
+    for i, (expected, prompt) in enumerate(DEMO_PROMPTS, start=1):
+        banner(f"Demo {i}/{len(DEMO_PROMPTS)} — {expected}", C.CYAN)
+        print(f"{C.DIM}prompt: {prompt}{C.RESET}")
+
+        run = generate_story(prompt, verbose=False)
+        best = run.best
+        assert best is not None
+        actual = run.plan.category if run.plan else "?"
+        score = best.report.overall
+        safety = best.report.scores.get("safety", 0)
+        iters = len(run.iterations)
+        rows.append((str(i), expected, actual, score, safety, iters))
+
+        match = "✓" if actual == expected else "≠"
+        dim(f"  category: {actual} {match}  score: {score:.1f}  safety: {safety}  iters: {iters}")
+        print()
+        # Show only the opening of each story so the demo stays fast.
+        opener = " ".join(best.story.split()[:40])
+        print(f"  {C.GREEN}{opener}…{C.RESET}\n")
+
+    # Summary table — easy to screenshot for a Zoom share.
+    banner("Summary", C.MAGENTA)
+    header = f"  #  {'expected':<18}  {'actual':<18}  {'score':>5}  {'safety':>6}  {'iters':>5}"
+    print(header)
+    print("  " + "-" * (len(header) - 2))
+    for n, exp, act, score, safety, iters in rows:
+        match = "✓" if exp == act else "≠"
+        print(f"  {n}  {exp:<18}  {act:<18}  {score:>5.1f}  {safety:>6}  {iters:>5}  {match}")
+    avg_score = sum(r[3] for r in rows) / len(rows)
+    avg_safety = sum(r[4] for r in rows) / len(rows)
+    cat_hits = sum(1 for r in rows if r[1] == r[2])
+    print()
+    print(f"  avg overall: {avg_score:.2f}   avg safety: {avg_safety:.2f}   "
+          f"category hits: {cat_hits}/{len(rows)}")
+    print(f"\n{C.GREEN}Demo complete. 💤{C.RESET}")
+
+
 def main() -> None:
+    if "--demo" in sys.argv[1:]:
+        run_demo()
+        return
+
     print(f"{C.BOLD}🌙 Bedtime Storyteller{C.RESET} {C.DIM}(ages 5–10){C.RESET}")
-    print("Type a story request and we'll plan, write, and self-edit one for you.\n")
+    print("Type a story request and we'll plan, write, and self-edit one for you.")
+    dim("(tip: run with --demo to see one story per category in a single batch)\n")
 
     request = input("What kind of story do you want to hear? ").strip()
     if not request:
