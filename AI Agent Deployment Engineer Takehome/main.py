@@ -27,6 +27,7 @@ import json
 import os
 import sys
 import textwrap
+import time
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -601,13 +602,51 @@ def generate_story(request: str, verbose: bool = True) -> StoryRun:
 # ---------------------------------------------------------------------------
 
 
-def print_story(label: str, story: str) -> None:
+DEFAULT_WORDS_PER_MINUTE = 240   # Read-aloud bedtime pacing.
+PARAGRAPH_PAUSE_WORDS = 4        # Beats of silence between paragraphs.
+
+
+def print_story(label: str, story: str, stream: Optional[bool] = None) -> None:
+    """
+    Render the final story.
+
+    When `stream` is True (default for interactive terminals), we emit the story
+    word-by-word with a soft delay so it *feels* like being read aloud — the
+    bedtime pacing is the point of a bedtime story. When piped or redirected
+    we drop to instant output so logs/captures don't sit blocking on time.sleep.
+
+    The story text is already in hand — this is local pacing, not API streaming.
+    Lets us tune the cadence (words/minute, paragraph pauses) independently of
+    network speed and avoids burning a second LLM call to re-stream text we have.
+    """
+    if stream is None:
+        stream = sys.stdout.isatty()
+
     print(f"\n{C.GREEN}{C.BOLD}{label}{C.RESET}\n")
-    # Soft-wrap so terminals don't slice mid-word.
-    for paragraph in story.split("\n"):
-        for line in textwrap.wrap(paragraph, width=88) or [""]:
-            print(line)
-        print()
+
+    word_delay = 60.0 / DEFAULT_WORDS_PER_MINUTE if stream else 0.0
+    para_pause = word_delay * PARAGRAPH_PAUSE_WORDS
+
+    try:
+        for paragraph in story.split("\n"):
+            wrapped = textwrap.wrap(paragraph, width=88) or [""]
+            for line in wrapped:
+                words = line.split()
+                if not words:
+                    print()
+                    continue
+                for i, word in enumerate(words):
+                    end = "" if i == len(words) - 1 else " "
+                    print(word, end=end, flush=True)
+                    if word_delay:
+                        time.sleep(word_delay)
+                print()
+            print()
+            if para_pause:
+                time.sleep(para_pause)
+    except KeyboardInterrupt:
+        # Let the listener skip the read-aloud tempo without losing the story.
+        print(f"\n{C.DIM}(skipped to end){C.RESET}")
 
 
 def main() -> None:
