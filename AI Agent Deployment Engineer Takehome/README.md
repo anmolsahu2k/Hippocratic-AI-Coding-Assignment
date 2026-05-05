@@ -56,6 +56,7 @@ You decide
 ### Quick start
 
 ```bash
+python3 -m venv venv && source venv/bin/activate
 pip install -r requirements.txt
 export OPENAI_API_KEY=sk-...
 python main.py
@@ -66,13 +67,13 @@ You'll be prompted for a story request. Try:
 - `A calming bedtime story about a sleepy dragon who can't find his teddy.`
 - `A mystery about a missing cookie in grandma's kitchen.`
 
-After the story prints, you can type a change ("make it shorter", "add a sister
-named Mia") or press Enter to accept.
+After the story prints, type a change (`make it shorter`, `add a sister named Mia`)
+to revise, or press Enter to accept and exit.
 
 ### Architecture
 
-See [`ARCHITECTURE.md`](ARCHITECTURE.md) for the block diagram and rationale.
-The pipeline is:
+Five-stage agent pipeline. Full block diagram and per-stage rationale in
+[`ARCHITECTURE.md`](ARCHITECTURE.md).
 
 ```
 request → classifier → outline strategist → storyteller
@@ -82,8 +83,63 @@ request → classifier → outline strategist → storyteller
        → present → user feedback loop → reviser → judge → present …
 ```
 
+### Prompting & agent-design choices worth flagging
+
+- **Decompose intent from execution.** The classifier turns the parent's
+  free-text request into a structured `StoryPlan` (category, tone, themes,
+  characters, 5-beat arc). The storyteller then writes from the plan. A
+  single mega-prompt would have to do both jobs at once and tends to drop
+  one or the other.
+- **Category-tailored strategy table.** The category from the classifier
+  keys into a deterministic Python dict of writing strategies (e.g.
+  `mystery → "gentle puzzle with 2 clues, harmless culprit"`,
+  `bedtime-soothing → "slow pacing, end with hero falling asleep"`). The
+  model only has to *follow* a strategy, not *invent* one.
+- **Judge as a structured rubric, not a thumbs-up.** Six axes, each scored
+  1–10, with actionable feedback. JSON-mode response. Specific feedback is
+  what makes the reviser's next pass useful instead of cosmetic.
+- **Hard safety gate.** `safety < 8` fails the iteration regardless of the
+  average score. Bedtime content is asymmetric — one scary draft is far
+  worse than a slightly-dull one — so soft averaging isn't enough.
+- **Best-of-N selection.** The orchestrator ships the highest-scoring
+  iteration, not necessarily the latest. If the reviser regresses on draft
+  3, draft 2 wins.
+- **Defensive boundary parsing.** Models return characters as either
+  strings *or* `{name, description}` dicts. The classifier normalizes both
+  shapes to `"Name — description"` strings before they hit the storyteller.
+- **Per-role temperature tuning.** Low for classify/judge (decision tasks),
+  high for storyteller (creative), medium for reviser (targeted edits).
+- **Same prompt machinery for the user-feedback loop.** A user note like
+  "make it shorter" is just another `judge_feedback` item to the reviser —
+  no separate code path, no duplicated prompts.
+
+### Verified output (real runs against `gpt-3.5-turbo`)
+
+| Request | Category picked | First-draft score | Safety | Path |
+|---|---|---|---|---|
+| `Alice and Bob the cat` | friendship | 8.7 / 10 | 10 / 10 | accepted first draft |
+| `Missing cookie at grandma's` | mystery | 8.5 / 10 | 10 / 10 | revised w/ user note (`shorter + chocolate-chip clue`); chip clue was woven into the rewritten story |
+
+Stories had proper arcs, named-speaker dialogue, sensory detail, and gentle
+resolutions. The judge consistently flagged "add more sensory detail near the
+climax" — useful enough that I'd bake it into the storyteller's system prompt
+in a v2.
+
+### What I'd build next (with 2 more hours)
+
+- A **pre-judge safety classifier** with hard rules (vs. the judge's soft
+  scoring). Catches scary/violent content before the judge even runs, so
+  unsafe drafts can never reach the user even if the judge mis-scores.
+- **Streaming** the story to the terminal so a child hears it arrive
+  word-by-word, plus a TTS layer for read-aloud.
+- A **regression eval harness**: ~20 fixed prompts run nightly through the
+  pipeline; the judge's scores tracked over time so prompt regressions are
+  visible when I tune the storyteller or planner.
+
 ### Files
 
 - `main.py` — full multi-agent pipeline + CLI
-- `ARCHITECTURE.md` — block diagram + design rationale
+- `ARCHITECTURE.md` — block diagram and per-stage rationale
 - `requirements.txt` — `openai>=1.0`
+
+(Exclude any local `venv/` from your submission zip — it's just installed deps.)
