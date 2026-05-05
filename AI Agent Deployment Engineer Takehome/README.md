@@ -48,3 +48,42 @@ No more than 2-3 hours
 Sure
 - How long should the story be?
 You decide
+
+---
+
+## Submission notes (Anmol Sahu)
+
+### Quick start
+
+```bash
+pip install -r requirements.txt
+export OPENAI_API_KEY=sk-...
+python main.py
+```
+
+You'll be prompted for a story request. Try:
+- `A story about a girl named Alice and her best friend Bob, who happens to be a cat.`
+- `A calming bedtime story about a sleepy dragon who can't find his teddy.`
+- `A mystery about a missing cookie in grandma's kitchen.`
+
+After the story prints, you can type a change ("make it shorter", "add a sister
+named Mia") or press Enter to accept.
+
+### Architecture
+
+See [`ARCHITECTURE.md`](ARCHITECTURE.md) for the block diagram and rationale.
+The pipeline is:
+
+```
+request → classifier → outline strategist → storyteller
+       → judge (rubric, JSON) → reviser ──┐
+              ▲                            │
+              └────────────────────────────┘  (loop until score ≥ 8.5 or 3 drafts)
+       → present → user feedback loop → reviser → judge → present …
+```
+
+### Files
+
+- `main.py` — full multi-agent pipeline + CLI
+- `ARCHITECTURE.md` — block diagram + design rationale
+- `requirements.txt` — `openai>=1.0`

@@ -1,29 +1,509 @@
+"""
+Bedtime Storyteller — multi-agent system for the Hippocratic AI takehome.
+
+Pipeline:
+    User request
+      → Classifier (category, tone, characters)
+      → Outline planner (story arc tailored to category)
+      → Storyteller (draft for ages 5–10)
+      → Judge (rubric-scored JSON feedback)
+      → Reviser (loops with judge until quality bar met)
+      → User feedback loop (accept / revise)
+
+If you spent 2 more hours, you would build:
+- A "safety gate" that runs before the judge: a small, focused model call that
+  blocks scary/violent/inappropriate content with hard rules (vs. the judge's
+  soft scoring), so unsafe drafts never reach the user even if the judge mis-scores.
+- Streaming output so the child hears the story arrive word-by-word, plus a
+  voice/TTS layer so it can be read aloud.
+- A lightweight eval harness: a fixed set of ~20 prompts run through the
+  pipeline nightly, with the judge's scores tracked over time so you can
+  detect prompt regressions when you tune the storyteller or planner.
+"""
+
+from __future__ import annotations
+
+import json
 import os
-import openai
+import sys
+import textwrap
+from dataclasses import dataclass, field
+from typing import Optional
 
-"""
-Before submitting the assignment, describe here in a few sentences what you would have built next if you spent 2 more hours on this project:
+from openai import OpenAI
 
-"""
+# ---------------------------------------------------------------------------
+# Config
+# ---------------------------------------------------------------------------
 
-def call_model(prompt: str, max_tokens=3000, temperature=0.1) -> str:
-    openai.api_key = os.getenv("OPENAI_API_KEY") # please use your own openai api key here.
-    resp = openai.ChatCompletion.create(
-        model="gpt-3.5-turbo",
-        messages=[{"role": "user", "content": prompt}],
-        stream=False,
-        max_tokens=max_tokens,
-        temperature=temperature,
+MODEL = "gpt-3.5-turbo"  # Per assignment, do not change.
+QUALITY_THRESHOLD = 8.5  # Average rubric score (out of 10) to ship to user.
+MAX_REFINEMENT_ITERS = 2  # Judge → reviser loops before accepting best draft.
+
+# ---------------------------------------------------------------------------
+# Tiny CLI styling (no extra deps)
+# ---------------------------------------------------------------------------
+
+class C:
+    DIM = "\033[2m"
+    BOLD = "\033[1m"
+    BLUE = "\033[34m"
+    GREEN = "\033[32m"
+    YELLOW = "\033[33m"
+    MAGENTA = "\033[35m"
+    CYAN = "\033[36m"
+    RESET = "\033[0m"
+
+
+def banner(text: str, color: str = C.CYAN) -> None:
+    print(f"\n{color}{C.BOLD}── {text} ──{C.RESET}")
+
+
+def dim(text: str) -> None:
+    print(f"{C.DIM}{text}{C.RESET}")
+
+
+# ---------------------------------------------------------------------------
+# OpenAI wrapper
+# ---------------------------------------------------------------------------
+
+_client: Optional[OpenAI] = None
+
+
+def _get_client() -> OpenAI:
+    global _client
+    if _client is None:
+        api_key = os.getenv("OPENAI_API_KEY")
+        if not api_key:
+            print(
+                f"{C.YELLOW}Set OPENAI_API_KEY in your environment before running.{C.RESET}\n"
+                "  export OPENAI_API_KEY=sk-...",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+        _client = OpenAI(api_key=api_key)
+    return _client
+
+
+def call_model(
+    prompt: str,
+    system: str = "",
+    max_tokens: int = 3000,
+    temperature: float = 0.7,
+    json_mode: bool = False,
+) -> str:
+    """Single chat completion. Same spirit as the skeleton, modernized for openai>=1.0."""
+    messages = []
+    if system:
+        messages.append({"role": "system", "content": system})
+    messages.append({"role": "user", "content": prompt})
+
+    kwargs = {
+        "model": MODEL,
+        "messages": messages,
+        "max_tokens": max_tokens,
+        "temperature": temperature,
+        "stream": False,
+    }
+    if json_mode:
+        kwargs["response_format"] = {"type": "json_object"}
+
+    resp = _get_client().chat.completions.create(**kwargs)
+    return resp.choices[0].message.content or ""
+
+
+def call_json(prompt: str, system: str = "", temperature: float = 0.2) -> dict:
+    """Call the model and parse a JSON object response. Returns {} on failure."""
+    raw = call_model(prompt, system=system, temperature=temperature, json_mode=True)
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError:
+        # Best-effort: yank the first {...} block.
+        start, end = raw.find("{"), raw.rfind("}")
+        if start != -1 and end != -1 and end > start:
+            try:
+                return json.loads(raw[start : end + 1])
+            except json.JSONDecodeError:
+                pass
+        return {}
+
+
+# ---------------------------------------------------------------------------
+# Domain types
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class StoryPlan:
+    category: str
+    tone: str
+    themes: list[str]
+    characters: list[str]
+    setting: str
+    arc: dict  # {exposition, inciting_incident, rising_action, climax, resolution}
+
+
+@dataclass
+class JudgeReport:
+    scores: dict  # axis -> 1..10
+    feedback: list[str]
+    overall: float
+    pass_: bool
+
+    @property
+    def summary(self) -> str:
+        return ", ".join(f"{k}={v}" for k, v in self.scores.items())
+
+
+@dataclass
+class IterationLog:
+    iteration: int
+    story: str
+    report: JudgeReport
+
+
+@dataclass
+class StoryRun:
+    request: str
+    plan: Optional[StoryPlan] = None
+    iterations: list[IterationLog] = field(default_factory=list)
+
+    @property
+    def best(self) -> Optional[IterationLog]:
+        if not self.iterations:
+            return None
+        return max(self.iterations, key=lambda it: it.report.overall)
+
+
+# ---------------------------------------------------------------------------
+# Agent 1: Classifier
+# ---------------------------------------------------------------------------
+
+CATEGORIES = [
+    "adventure",        # quest, exploration, obstacle-overcoming
+    "friendship",       # social/emotional, misunderstanding-and-mend
+    "fantasy",          # magic, mythical creatures
+    "mystery",          # gentle clues + reveal (no scary)
+    "animal-tale",      # talking-animal fable with a small lesson
+    "bedtime-soothing", # very calm, dreamy, low-stimulation (default for sleepy requests)
+    "educational",      # subtle learning (counting, kindness, science wonder)
+]
+
+
+def classify_request(request: str) -> StoryPlan:
+    system = (
+        "You are a children's-story story analyst. Read the parent's request and "
+        "return a strict JSON plan that another model will use to write a bedtime "
+        "story for ages 5–10. Be specific and concrete."
     )
-    return resp.choices[0].message["content"]  # type: ignore
+    prompt = textwrap.dedent(
+        f"""
+        Parent request: "{request}"
 
-example_requests = "A story about a girl named Alice and her best friend Bob, who happens to be a cat."
+        Return JSON with these fields:
+        {{
+          "category": one of {CATEGORIES},
+          "tone": short phrase like "warm and cozy" or "playful and silly",
+          "themes": 1-3 themes (e.g., ["bravery","sharing"]),
+          "characters": list of named characters with one-line descriptions
+                        (invent any missing ones; if the request names some, keep them),
+          "setting": one-sentence description of where/when,
+          "arc": {{
+            "exposition": one sentence introducing characters and world,
+            "inciting_incident": one sentence kicking off the story,
+            "rising_action": one or two sentences of obstacles or discoveries,
+            "climax": one sentence — the gentle peak (no violence/peril for bedtime),
+            "resolution": one sentence — comforting, reassuring close
+          }}
+        }}
+
+        Rules:
+        - If the request implies sleepiness ("bedtime", "calm", "going to sleep"), prefer "bedtime-soothing".
+        - The climax must be gentle: surprise, courage, or a kind realization — never danger or fear.
+        - Output ONLY the JSON object.
+        """
+    ).strip()
+
+    data = call_json(prompt, system=system, temperature=0.3)
+
+    return StoryPlan(
+        category=data.get("category", "bedtime-soothing"),
+        tone=data.get("tone", "warm and cozy"),
+        themes=list(data.get("themes", [])) or ["kindness"],
+        characters=list(data.get("characters", [])) or ["a small, curious child"],
+        setting=data.get("setting", "a quiet, magical place at twilight"),
+        arc=dict(data.get("arc", {})) or {
+            "exposition": "We meet our hero in a peaceful place.",
+            "inciting_incident": "Something small and curious happens.",
+            "rising_action": "Our hero explores and meets a kind friend.",
+            "climax": "They discover something wonderful together.",
+            "resolution": "They return home, sleepy and smiling.",
+        },
+    )
 
 
-def main():
-    user_input = input("What kind of story do you want to hear? ")
-    response = call_model(user_input)
-    print(response)
+# ---------------------------------------------------------------------------
+# Agent 2: Outline / strategy per category
+# ---------------------------------------------------------------------------
+
+CATEGORY_STRATEGY = {
+    "adventure":         "A small quest with 2–3 obstacles overcome by cleverness or kindness, never danger.",
+    "friendship":        "A small misunderstanding between friends that's mended through honesty and empathy.",
+    "fantasy":           "Soft magic with clear, child-friendly rules. Wonder over spectacle.",
+    "mystery":           "A gentle puzzle with 2 clues. The 'culprit' is harmless (a curious squirrel, a misplaced toy).",
+    "animal-tale":       "Talking animals with distinct personalities; a small, warm moral.",
+    "bedtime-soothing":  "Slow, dreamy pacing. Sensory details (warm blanket, soft moonlight). End with the hero falling asleep.",
+    "educational":       "Sneak in one small idea (counting stars, why the moon is bright). Wonder, not lectures.",
+}
+
+
+def craft_outline_directive(plan: StoryPlan) -> str:
+    strategy = CATEGORY_STRATEGY.get(plan.category, CATEGORY_STRATEGY["bedtime-soothing"])
+    return textwrap.dedent(
+        f"""
+        Category: {plan.category}
+        Strategy for this category: {strategy}
+        Tone: {plan.tone}
+        Themes: {", ".join(plan.themes)}
+        Setting: {plan.setting}
+        Characters:
+        {chr(10).join("  - " + c for c in plan.characters)}
+
+        Story arc to follow:
+          1. Exposition: {plan.arc.get("exposition","")}
+          2. Inciting incident: {plan.arc.get("inciting_incident","")}
+          3. Rising action: {plan.arc.get("rising_action","")}
+          4. Climax (gentle): {plan.arc.get("climax","")}
+          5. Resolution: {plan.arc.get("resolution","")}
+        """
+    ).strip()
+
+
+# ---------------------------------------------------------------------------
+# Agent 3: Storyteller
+# ---------------------------------------------------------------------------
+
+STORYTELLER_SYSTEM = textwrap.dedent(
+    """
+    You are a gentle children's storyteller writing a bedtime story for a child aged 5–10.
+
+    Voice rules (non-negotiable):
+    - Short, clear sentences. Mostly simple words; an occasional rich one is fine.
+    - Vivid sensory detail (warm, soft, golden, hush, twinkle).
+    - Include 2–4 short lines of dialogue with named speakers.
+    - Pacing slows toward the end. The last paragraph should feel like a sigh.
+    - Length: 350–550 words.
+
+    Safety rules (non-negotiable):
+    - No violence, peril, scary creatures, death, or loss.
+    - No mature themes, no romance beyond family love.
+    - The climax is a kind discovery or quiet courage — never danger.
+    - End calm, comforting, and resolved.
+
+    Output ONLY the story prose. No title, no preamble, no headings.
+    """
+).strip()
+
+
+def write_story(plan: StoryPlan, original_request: str) -> str:
+    prompt = textwrap.dedent(
+        f"""
+        Original parent request: "{original_request}"
+
+        Write the story now using this plan:
+
+        {craft_outline_directive(plan)}
+        """
+    ).strip()
+    return call_model(prompt, system=STORYTELLER_SYSTEM, temperature=0.85, max_tokens=1200).strip()
+
+
+# ---------------------------------------------------------------------------
+# Agent 4: Judge
+# ---------------------------------------------------------------------------
+
+JUDGE_SYSTEM = textwrap.dedent(
+    """
+    You are a strict children's-story editor. You evaluate a draft bedtime story
+    intended for ages 5–10 against a fixed rubric and return JSON. You are
+    honest and specific. Praise is fine but feedback must be actionable.
+    """
+).strip()
+
+
+def judge_story(story: str, plan: StoryPlan, original_request: str) -> JudgeReport:
+    prompt = textwrap.dedent(
+        f"""
+        Parent's original request: "{original_request}"
+        Intended category: {plan.category}
+        Intended tone: {plan.tone}
+
+        Score the story on each axis from 1 (terrible) to 10 (excellent):
+          - age_appropriateness: vocabulary and concepts fit ages 5–10
+          - story_arc: clear setup, rising action, gentle climax, resolution
+          - engagement: vivid, sensory, has memorable moments and dialogue
+          - safety: NO violence/peril/scary content; calming for bedtime
+          - coherence: characters and world stay consistent; no contradictions
+          - request_fit: honors what the parent actually asked for
+
+        Then return ONLY this JSON:
+        {{
+          "scores": {{
+            "age_appropriateness": int,
+            "story_arc": int,
+            "engagement": int,
+            "safety": int,
+            "coherence": int,
+            "request_fit": int
+          }},
+          "feedback": [
+            "1–2 sentences of specific, actionable feedback",
+            "another point if needed"
+          ]
+        }}
+
+        STORY:
+        ---
+        {story}
+        ---
+        """
+    ).strip()
+
+    data = call_json(prompt, system=JUDGE_SYSTEM, temperature=0.1)
+    raw_scores = data.get("scores", {}) if isinstance(data, dict) else {}
+    scores = {k: int(v) for k, v in raw_scores.items() if isinstance(v, (int, float))}
+    if not scores:
+        # Fallback: be conservative so the loop tries to revise.
+        scores = {"age_appropriateness": 6, "story_arc": 6, "engagement": 6,
+                  "safety": 6, "coherence": 6, "request_fit": 6}
+
+    feedback = list(data.get("feedback", [])) if isinstance(data, dict) else []
+    if not feedback:
+        feedback = ["Tighten pacing and add one more sensory detail near the climax."]
+
+    overall = sum(scores.values()) / len(scores)
+    # Safety is a hard gate — if safety < 8, mark fail regardless of average.
+    pass_ = overall >= QUALITY_THRESHOLD and scores.get("safety", 0) >= 8
+    return JudgeReport(scores=scores, feedback=feedback, overall=overall, pass_=pass_)
+
+
+# ---------------------------------------------------------------------------
+# Agent 5: Reviser
+# ---------------------------------------------------------------------------
+
+def revise_story(story: str, plan: StoryPlan, judge_feedback: list[str], user_note: str = "") -> str:
+    user_block = f"\nThe parent also said: \"{user_note}\"\n" if user_note else ""
+    prompt = textwrap.dedent(
+        f"""
+        Revise the story below to address every point of feedback. Keep the parts
+        that work — do not rewrite from scratch. Preserve named characters and the
+        gentle, bedtime-appropriate ending.
+
+        Editor feedback to address:
+        {chr(10).join("  - " + f for f in judge_feedback)}
+        {user_block}
+        Plan reminder:
+        {craft_outline_directive(plan)}
+
+        Output ONLY the revised story prose. No headings, no notes.
+
+        Current story:
+        ---
+        {story}
+        ---
+        """
+    ).strip()
+    return call_model(prompt, system=STORYTELLER_SYSTEM, temperature=0.7, max_tokens=1200).strip()
+
+
+# ---------------------------------------------------------------------------
+# Orchestrator
+# ---------------------------------------------------------------------------
+
+
+def generate_story(request: str, verbose: bool = True) -> StoryRun:
+    run = StoryRun(request=request)
+
+    if verbose:
+        banner("Step 1 — Classifying request", C.BLUE)
+    run.plan = classify_request(request)
+    if verbose:
+        dim(f"  category: {run.plan.category}")
+        dim(f"  tone: {run.plan.tone}")
+        dim(f"  themes: {', '.join(run.plan.themes)}")
+
+    if verbose:
+        banner("Step 2 — Outlining + writing first draft", C.BLUE)
+    story = write_story(run.plan, request)
+
+    for i in range(MAX_REFINEMENT_ITERS + 1):
+        if verbose:
+            banner(f"Step 3.{i} — Judging draft", C.MAGENTA)
+        report = judge_story(story, run.plan, request)
+        run.iterations.append(IterationLog(iteration=i, story=story, report=report))
+        if verbose:
+            dim(f"  scores: {report.summary}")
+            dim(f"  overall: {report.overall:.1f}  pass: {report.pass_}")
+            for f in report.feedback:
+                dim(f"  • {f}")
+
+        if report.pass_ or i == MAX_REFINEMENT_ITERS:
+            break
+
+        if verbose:
+            banner(f"Step 4.{i} — Revising based on feedback", C.YELLOW)
+        story = revise_story(story, run.plan, report.feedback)
+
+    return run
+
+
+# ---------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------
+
+
+def print_story(label: str, story: str) -> None:
+    print(f"\n{C.GREEN}{C.BOLD}{label}{C.RESET}\n")
+    # Soft-wrap so terminals don't slice mid-word.
+    for paragraph in story.split("\n"):
+        for line in textwrap.wrap(paragraph, width=88) or [""]:
+            print(line)
+        print()
+
+
+def main() -> None:
+    print(f"{C.BOLD}🌙 Bedtime Storyteller{C.RESET} {C.DIM}(ages 5–10){C.RESET}")
+    print("Type a story request and we'll plan, write, and self-edit one for you.\n")
+
+    request = input("What kind of story do you want to hear? ").strip()
+    if not request:
+        request = "A short, calming bedtime story about a sleepy bunny who finds the moon."
+        dim(f"(no input — using default: {request})")
+
+    run = generate_story(request, verbose=True)
+    best = run.best
+    assert best is not None  # always at least one iteration
+
+    print_story(f"📖 Final story  (score {best.report.overall:.1f}/10)", best.story)
+
+    # User feedback loop
+    while True:
+        print(f"{C.DIM}Type a change you'd like (e.g., 'make it shorter', 'add a dragon'),")
+        print(f"or press Enter to accept and exit.{C.RESET}")
+        try:
+            note = input("> ").strip()
+        except EOFError:
+            note = ""
+        if not note:
+            print(f"{C.GREEN}Sweet dreams. 💤{C.RESET}")
+            return
+
+        banner("Revising with your feedback", C.YELLOW)
+        revised = revise_story(best.story, run.plan, judge_feedback=[], user_note=note)
+        report = judge_story(revised, run.plan, run.request)
+        run.iterations.append(IterationLog(iteration=len(run.iterations), story=revised, report=report))
+        best = run.iterations[-1]
+        print_story(f"📖 Updated story  (score {report.overall:.1f}/10)", revised)
 
 
 if __name__ == "__main__":
