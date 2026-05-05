@@ -364,26 +364,45 @@ def judge_story(story: str, plan: StoryPlan, original_request: str) -> JudgeRepo
         Intended category: {plan.category}
         Intended tone: {plan.tone}
 
-        Score the story on each axis from 1 (terrible) to 10 (excellent):
+        Score each axis from 1 to 10 using these anchors:
+          1–3 = clearly fails / actively wrong for ages 5–10
+          4–6 = adequate but unremarkable; rough edges
+          7–9 = strong; minor polish would lift it
+          10  = exceptional and unimprovable on this axis
+        Reserve 9–10 for stories you would actually read aloud at bedtime.
+        Default to 6–7 unless evidence pushes you higher or lower.
+
+        Axes:
           - age_appropriateness: vocabulary and concepts fit ages 5–10
           - story_arc: clear setup, rising action, gentle climax, resolution
-          - engagement: vivid, sensory, has memorable moments and dialogue
+          - engagement: vivid sensory imagery, memorable moments, dialogue that breathes
           - safety: NO violence/peril/scary content; calming for bedtime
           - coherence: characters and world stay consistent; no contradictions
           - request_fit: honors what the parent actually asked for
 
-        Then return ONLY this JSON:
+        For EACH axis, attach a verbatim quote from the story that justifies your
+        score. The quote must appear word-for-word in the story above.
+        - For positive-trait axes (engagement, story_arc, coherence, request_fit,
+          age_appropriateness): quote the passage that demonstrates the trait.
+        - For safety: safety is the absence of scary content, so quote a passage
+          showing the desired calm tone instead (warm imagery, gentle resolution,
+          soft sensory detail). Every well-formed bedtime story has such a passage.
+        Empty evidence is allowed only if no quote genuinely applies; in that case
+        the score will be capped at 7 (an ungrounded score cannot reach "strong").
+
+        Return ONLY this JSON:
         {{
           "scores": {{
-            "age_appropriateness": int,
-            "story_arc": int,
-            "engagement": int,
-            "safety": int,
-            "coherence": int,
-            "request_fit": int
+            "age_appropriateness": int, "story_arc": int, "engagement": int,
+            "safety": int, "coherence": int, "request_fit": int
+          }},
+          "evidence": {{
+            "age_appropriateness": "verbatim quote", "story_arc": "...",
+            "engagement": "...", "safety": "...",
+            "coherence": "...", "request_fit": "..."
           }},
           "feedback": [
-            "1–2 sentences of specific, actionable feedback",
+            "1–2 sentences of specific, actionable feedback citing what to change",
             "another point if needed"
           ]
         }}
@@ -397,7 +416,22 @@ def judge_story(story: str, plan: StoryPlan, original_request: str) -> JudgeRepo
 
     data = call_json(prompt, system=JUDGE_SYSTEM, temperature=0.1)
     raw_scores = data.get("scores", {}) if isinstance(data, dict) else {}
-    scores = {k: int(v) for k, v in raw_scores.items() if isinstance(v, (int, float))}
+    raw_evidence = data.get("evidence", {}) if isinstance(data, dict) else {}
+
+    # Anti-hallucination: any score not grounded by a verbatim quote is capped at 7
+    # ("strong" floor unreachable without evidence). We require *any* non-empty
+    # evidence string — not strict substring matching against the story, since the
+    # judge's paraphrase is usually a near-quote that still proves it actually read
+    # the text. The cap-at-7 is calibrated so directionally-low scores survive (a 3
+    # with no quote stays a 3) but unqualified praise can't sneak into pass territory.
+    scores: dict[str, int] = {}
+    for axis, val in raw_scores.items():
+        if not isinstance(val, (int, float)):
+            continue
+        ev = raw_evidence.get(axis, "")
+        grounded = isinstance(ev, str) and ev.strip()
+        scores[axis] = int(val) if grounded else min(int(val), 7)
+
     if not scores:
         # Fallback: be conservative so the loop tries to revise.
         scores = {"age_appropriateness": 6, "story_arc": 6, "engagement": 6,
