@@ -451,7 +451,7 @@ def judge_story(story: str, plan: StoryPlan, original_request: str) -> JudgeRepo
 # Agent 5: Reviser
 # ---------------------------------------------------------------------------
 
-def revise_story(story: str, plan: StoryPlan, judge_feedback: list[str], user_note: str = "") -> str:
+def _do_revise(story: str, plan: StoryPlan, requests: list[str], user_note: str = "") -> str:
     user_block = f"\nThe parent also said: \"{user_note}\"\n" if user_note else ""
     prompt = textwrap.dedent(
         f"""
@@ -459,8 +459,8 @@ def revise_story(story: str, plan: StoryPlan, judge_feedback: list[str], user_no
         that work — do not rewrite from scratch. Preserve named characters and the
         gentle, bedtime-appropriate ending.
 
-        Editor feedback to address:
-        {chr(10).join("  - " + f for f in judge_feedback)}
+        Feedback to address:
+        {chr(10).join("  - " + f for f in requests) if requests else "  (none)"}
         {user_block}
         Plan reminder:
         {craft_outline_directive(plan)}
@@ -474,6 +474,85 @@ def revise_story(story: str, plan: StoryPlan, judge_feedback: list[str], user_no
         """
     ).strip()
     return call_model(prompt, system=STORYTELLER_SYSTEM, temperature=0.7, max_tokens=1200).strip()
+
+
+def verify_revision(prev: str, new: str, requested_changes: list[str]) -> list[str]:
+    """
+    Cheap audit: did the revised draft actually act on each requested change?
+    Returns a list of misses (empty if everything landed).
+
+    Catches the failure mode where a model claims compliance ("I made it shorter")
+    but the diff doesn't match the claim. This is most asymmetric in the user-feedback
+    path, where there's no judge re-scoring afterward.
+    """
+    if not requested_changes:
+        return []
+
+    audit_prompt = textwrap.dedent(
+        f"""
+        A children's story was revised. For EACH requested change below, decide
+        whether the new draft actually acts on it relative to the previous draft.
+        Be strict: ignoring a request counts as a miss; partial compliance counts
+        as a miss; cosmetic word-shuffling counts as a miss.
+
+        Requested changes:
+        {chr(10).join("  " + str(i+1) + ". " + c for i, c in enumerate(requested_changes))}
+
+        Return ONLY this JSON:
+        {{
+          "misses": [
+            {{
+              "request": "verbatim copy of the unmet request",
+              "evidence": "short quote or note explaining why the new draft doesn't satisfy it"
+            }}
+          ]
+        }}
+        If every request is satisfied, return {{"misses": []}}.
+
+        PREVIOUS DRAFT:
+        ---
+        {prev}
+        ---
+
+        NEW DRAFT:
+        ---
+        {new}
+        ---
+        """
+    ).strip()
+
+    data = call_json(audit_prompt, temperature=0.1)
+    raw = data.get("misses", []) if isinstance(data, dict) else []
+    misses: list[str] = []
+    for m in raw:
+        if isinstance(m, dict):
+            req = str(m.get("request", "")).strip()
+            ev = str(m.get("evidence", "")).strip()
+            if req:
+                misses.append(f"{req} ({ev})" if ev else req)
+        elif isinstance(m, str) and m.strip():
+            misses.append(m.strip())
+    return misses
+
+
+def revise_story(story: str, plan: StoryPlan, judge_feedback: list[str], user_note: str = "") -> str:
+    """
+    Revise once, verify, and self-heal at most one more time if the verifier
+    flags missed requests. Bounded — never more than two reviser calls per
+    invocation.
+    """
+    requested: list[str] = list(judge_feedback)
+    if user_note:
+        requested.append(user_note)
+
+    new_story = _do_revise(story, plan, judge_feedback, user_note=user_note)
+
+    misses = verify_revision(story, new_story, requested)
+    if misses:
+        # One self-healing pass with the missed items as fresh, explicit feedback.
+        new_story = _do_revise(new_story, plan, misses, user_note="")
+
+    return new_story
 
 
 # ---------------------------------------------------------------------------
