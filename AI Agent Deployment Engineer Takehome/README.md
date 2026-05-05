@@ -59,16 +59,29 @@ You decide
 python3 -m venv venv && source venv/bin/activate
 pip install -r requirements.txt
 export OPENAI_API_KEY=sk-...
-python main.py
+python main.py            # interactive: type a request, hear it read aloud
+python main.py --demo     # one prompt per category, end-to-end, with summary table
 ```
 
-You'll be prompted for a story request. Try:
+**Interactive mode.** You'll be prompted for a story request. Try:
 - `A story about a girl named Alice and her best friend Bob, who happens to be a cat.`
 - `A calming bedtime story about a sleepy dragon who can't find his teddy.`
 - `A mystery about a missing cookie in grandma's kitchen.`
 
-After the story prints, type a change (`make it shorter`, `add a sister named Mia`)
-to revise, or press Enter to accept and exit.
+The final story streams to the terminal word-by-word at read-aloud pacing
+(~240 wpm with paragraph beats) — it's a bedtime story, so it should feel
+like one. Press Ctrl-C any time to skip the cadence. After the story
+prints, type a change (`make it shorter`, `add a sister named Mia`) to
+revise, or press Enter to accept and exit. When stdout isn't a TTY (piped,
+captured, redirected) the streaming auto-disables so logs don't sit
+blocking on `time.sleep`.
+
+**Demo mode.** `python main.py --demo` runs five hand-crafted prompts
+(friendship, bedtime-soothing, mystery, adventure, animal-tale) through
+the full pipeline back-to-back, prints each story's opening inline, and
+ends with a summary table covering classifier accuracy, overall score,
+safety, and iteration count. Designed to be screenshot-friendly for an
+interview discussion.
 
 ### Architecture
 
