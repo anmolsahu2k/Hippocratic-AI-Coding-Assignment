@@ -226,11 +226,25 @@ def classify_request(request: str) -> StoryPlan:
 
     data = call_json(prompt, system=system, temperature=0.3)
 
+    # Models sometimes return characters as ["name — desc"] strings, sometimes as
+    # [{"name":..., "description":...}] dicts. Normalize to strings either way.
+    raw_chars = data.get("characters", []) or []
+    chars: list[str] = []
+    for c in raw_chars:
+        if isinstance(c, str):
+            chars.append(c)
+        elif isinstance(c, dict):
+            name = c.get("name") or c.get("character") or ""
+            desc = c.get("description") or c.get("role") or c.get("desc") or ""
+            chars.append(f"{name} — {desc}".strip(" —") or json.dumps(c))
+        else:
+            chars.append(str(c))
+
     return StoryPlan(
         category=data.get("category", "bedtime-soothing"),
         tone=data.get("tone", "warm and cozy"),
-        themes=list(data.get("themes", [])) or ["kindness"],
-        characters=list(data.get("characters", [])) or ["a small, curious child"],
+        themes=[str(t) for t in (data.get("themes") or [])] or ["kindness"],
+        characters=chars or ["a small, curious child"],
         setting=data.get("setting", "a quiet, magical place at twilight"),
         arc=dict(data.get("arc", {})) or {
             "exposition": "We meet our hero in a peaceful place.",
@@ -267,7 +281,7 @@ def craft_outline_directive(plan: StoryPlan) -> str:
         Themes: {", ".join(plan.themes)}
         Setting: {plan.setting}
         Characters:
-        {chr(10).join("  - " + c for c in plan.characters)}
+        {chr(10).join("  - " + str(c) for c in plan.characters)}
 
         Story arc to follow:
           1. Exposition: {plan.arc.get("exposition","")}
