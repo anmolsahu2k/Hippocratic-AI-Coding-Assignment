@@ -98,8 +98,10 @@ request → classifier → outline strategist → storyteller
 - **Judge as an anchored rubric with required evidence.** Six axes, each
   scored 1–10 against explicit anchors (1–3 fails / 4–6 adequate / 7–9
   strong / 10 exceptional). Each score must attach a verbatim quote from
-  the story; ungrounded scores collapse to a neutral 5. This kills the
-  failure mode where the judge invents praise the reviser then chases.
+  the story; any ungrounded score is capped at 7, so unqualified praise
+  can't sneak past the 8.5 pass threshold while directionally-low scores
+  survive untouched. Kills the failure mode where the judge invents
+  praise the reviser then chases.
 - **Hard safety gate.** `safety < 8` fails the iteration regardless of the
   average score. Bedtime content is asymmetric — one scary draft is far
   worse than a slightly-dull one — so soft averaging isn't enough.
@@ -131,11 +133,13 @@ request → classifier → outline strategist → storyteller
 |---|---|---|---|---|
 | `Alice and Bob the cat` | friendship | 8.7 / 10 | 10 / 10 | accepted first draft |
 | `Missing cookie at grandma's` | mystery | 8.5 / 10 | 10 / 10 | revised w/ user note (`shorter + chocolate-chip clue`); chip clue was woven into the rewritten story |
+| `Sleepy dragon who can't find his teddy` + user note (`shorter + add baby sister Mia`) | bedtime-soothing | 8.7 / 10 (after one judge-driven revision) | 10 / 10 | both user requests landed; verifier confirmed compliance |
+| `Pip the firefly learning to make her own light` | bedtime-soothing | 8.7 / 10 | 9 / 10 | accepted first draft; safety axis quoted "soft moonlight" — the new prompt successfully elicits a quote even for absence-axes |
 
 Stories had proper arcs, named-speaker dialogue, sensory detail, and gentle
-resolutions. The judge consistently flagged "add more sensory detail near the
-climax" — useful enough that I'd bake it into the storyteller's system prompt
-in a v2.
+resolutions. The judge's anchored scale produces tighter, more discriminating
+scores than the previous open 1–10 rubric: very few drafts now sail past 9
+without a real quote backing each axis.
 
 ### What I'd build next (with 2 more hours)
 
